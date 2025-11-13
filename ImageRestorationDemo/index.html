@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Algorithmic Color Restoration (Sum-Product)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { font-family: 'Inter', sans-serif; background-color: #111827; color: #f3f4f6; }
+        
+        canvas.image {
+            background-color: #374151;
+            border-radius: 0.5rem;
+            image-rendering: pixelated;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.3);
+            width: 200px;
+            height: 200px;
+        }
+
+        /* Style for BOTH plot canvases */
+        canvas.plot {
+            background-color: #374151;
+            border-radius: 0.5rem;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.3);
+            width: 100%; 
+            height: 350px; 
+        }
+
+        input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 100%;
+            height: 8px;
+            background: #374151;
+            border-radius: 5px;
+            outline: none;
+            opacity: 0.7;
+            transition: opacity 0.2s;
+        }
+        input[type="range"]:hover { opacity: 1; }
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none; 
+            width: 24px;
+            height: 24px;
+            background: #d946ef;
+            border-radius: 50%;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        input[type="range"]::-moz-range-thumb {
+            width: 24px;
+            height: 24px;
+            background: #d946ef;
+            border-radius: 50%;
+            cursor: pointer;
+        }
+        input[type="range"]:disabled::-webkit-slider-thumb {
+            background: #4b5563;
+        }
+        input[type="range"]:disabled::-moz-range-thumb {
+            background: #4b5563;
+        }
+        .upload-button {
+            background-color: #3b82f6;
+            color: white;
+            padding: 0.75rem 1.25rem;
+            border-radius: 0.5rem;
+            font-weight: 600;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 0.5rem;
+            cursor: pointer;
+            border: none;
+        }
+        .upload-button:hover { background-color: #2563eb; }
+    </style>
+</head>
+<body class="min-h-screen p-4 md:p-8">
+<div class="max-w-4xl mx-auto">
+    <header class="text-center mb-8">
+        <h1 class="text-4xl md:text-5xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-fuchsia-400 to-blue-500 mb-2">
+            Algorithmic Color Image Restoration
+        </h1>
+        <p class="text-lg text-gray-400">
+            Using <strong>4-State Grayscale</strong> Sum-Product Algorithm to denoise your <strong>color image</strong>.
+        </p>
+    </header>
+
+    <section class="mb-8 p-6 bg-gray-800 rounded-xl shadow-lg text-center">
+        <h2 class="text-2xl font-bold mb-4 text-gray-300">1. Upload Your Image</h2>
+        <input type="file" id="imageUpload" accept="image/*" class="hidden"> 
+        <label for="imageUpload" class="upload-button mx-auto"> 
+            <span>Choose an Image (200x200)</span>
+        </label>
+        <p id="fileName" class="text-sm text-gray-400 mt-2">No file chosen.</p> 
+    </section>
+
+    <section class="mb-8 p-6 bg-gray-800 rounded-xl shadow-lg text-center">
+        <h2 class="text-2xl font-bold mb-4 text-gray-300">2. Scrub Iterations (0-20)</h2>
+        <input type="range" id="iterationSlider" min="0" max="20" value="0" step="1" class="w-full max-w-md mx-auto" disabled> 
+        <p id="iterationLabel" class="text-sm text-fuchsia-400 mt-1 font-bold">Upload an image to start calculating...</p> 
+        <!-- New PSNR Display -->
+        <p id="psnrDisplay" class="text-sm text-cyan-400 mt-2 font-medium">PSNR: Calculating...</p>
+    </section>
+
+    <section class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8"> <div>
+            <h2 class="text-2xl font-bold mb-4 text-center text-blue-400">ORIGINAL</h2>
+            <canvas id="originalCanvas" width="200" height="200" class="image mx-auto block"></canvas> 
+        </div>
+        <div>
+            <h2 class="text-2xl font-bold mb-4 text-center text-gray-400">NOISY</h2>
+            <canvas id="noisyCanvas" width="200" height="200" class="image mx-auto block"></canvas> 
+        </div>
+        <div>
+            <h2 id="restored-title" class="text-2xl font-bold mb-4 text-center text-fuchsia-400">RESTORED</h2>
+            <canvas id="restoredCanvas" width="200" height="200" class="image mx-auto block"></canvas> 
+        </div>
+    </section>
+
+    <!-- First Graph Section -->
+    <section class="p-6 bg-gray-800 rounded-xl shadow-lg mb-8">
+        <h2 class="text-2xl font-bold mb-4 text-center text-gray-300">
+            Original vs Noisy Signal (Middle Row, Red Channel)
+        </h2>
+        <canvas id="plotCanvasOriginal" width="600" height="350" class="plot"></canvas> 
+    </section>
+
+    <!-- Second Graph Section -->
+    <section class="p-6 bg-gray-800 rounded-xl shadow-lg">
+        <h2 class="text-2xl font-bold mb-4 text-center text-gray-300">
+            Restored Belief vs Noisy Signal (Middle Row, Red Channel)
+        </h2>
+        <canvas id="plotCanvasRestored" width="600" height="350" class="plot"></canvas> 
+    </section>
+
+</div>
+
+<script>
+    // === START OF SCRIPT ===
+    
+    // --- Global Parameters ---
+    const WIDTH = 200, HEIGHT = 200, MAX_ITERATIONS = 20, NUM_STATES = 16;
+    const NOISE_DENSITY = 0.15, BETA = 1.0, ETA = 1.5;
+    const MAX_STATE_VALUE = NUM_STATES - 1; // Maximum possible state value (e.g., 15)
+    
+    // --- DOM Elements ---
+    const imageUpload = document.getElementById('imageUpload'); 
+    const fileNameDisplay = document.getElementById('fileName'); 
+    const originalCanvas = document.getElementById('originalCanvas'); 
+    const noisyCanvas = document.getElementById('noisyCanvas');     
+    const restoredCanvas = document.getElementById('restoredCanvas'); 
+    const plotCanvasOriginal = document.getElementById('plotCanvasOriginal'); 
+    const plotCanvasRestored = document.getElementById('plotCanvasRestored'); 
+    const originalCtx = originalCanvas.getContext('2d');
+    const beforeCtx = noisyCanvas.getContext('2d');           
+    const afterCtx = restoredCanvas.getContext('2d');             
+    const plotCtxOriginal = plotCanvasOriginal.getContext('2d'); 
+    const plotCtxRestored = plotCanvasRestored.getContext('2d'); 
+    const slider = document.getElementById('iterationSlider'); 
+    const sliderLabel = document.getElementById('iterationLabel'); 
+    const restoredTitle = document.getElementById('restored-title');
+    const psnrDisplay = document.getElementById('psnrDisplay'); // New element
+
+    // --- Algorithm Data Structures ---
+    let iterationHistory = { R: [], G: [], B: [] };
+    let noisyImage = { R: null, G: null, B: null }, originalImage = { R: null, G: null, B: null };
+    let beliefs = { R: createBeliefGrid(WIDTH,HEIGHT), G: createBeliefGrid(WIDTH,HEIGHT), B: createBeliefGrid(WIDTH,HEIGHT) };
+    let msgUp = { R: createBeliefGrid(WIDTH,HEIGHT), G: createBeliefGrid(WIDTH,HEIGHT), B: createBeliefGrid(WIDTH,HEIGHT) };
+    let msgDown = { R: createBeliefGrid(WIDTH,HEIGHT), G: createBeliefGrid(WIDTH,HEIGHT), B: createBeliefGrid(WIDTH,HEIGHT) };
+    let msgLeft = { R: createBeliefGrid(WIDTH,HEIGHT), G: createBeliefGrid(WIDTH,HEIGHT), B: createBeliefGrid(WIDTH,HEIGHT) };
+    let msgRight = { R: createBeliefGrid(WIDTH,HEIGHT), G: createBeliefGrid(WIDTH,HEIGHT), B: createBeliefGrid(WIDTH,HEIGHT) };
+
+    // --- Grid & Drawing Utilities ---
+    function createGrid(w, h) { return new Array(h).fill(0).map(() => new Array(w).fill(0)); }
+    function createBeliefGrid(w, h) { return new Array(h).fill(0).map(() => new Array(w).fill(0).map(() => new Array(NUM_STATES).fill(1.0 / NUM_STATES))); }
+    function deepCopyBeliefGrid(grid) { return grid.map(row => row.map(cell => [...cell])); }
+    function normalize(msg) { let s = msg.reduce((a, b) => a + b, 0); if (s < 1e-9) return msg.map(() => 1 / NUM_STATES); return msg.map(v => v / s); }
+    function mapStateToColor(state) { return Math.floor(state * 255 / (NUM_STATES - 1)); }
+    
+    function drawPlaceholder(ctx, text) {
+        if (!ctx) return; 
+        const w = ctx.canvas.width;
+        const h = ctx.canvas.height;
+        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = '#374151';
+        ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = '#9ca3af';
+        ctx.font = '16px Inter';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, w / 2, h / 2);
+    }
+    
+    // --- Image Processing ---
+    function processUploadedImage(img) {
+      console.log("Processing uploaded image..."); 
+      const tempCanvas = document.createElement('canvas');
+      const tempCtx = tempCanvas.getContext('2d');
+      tempCanvas.width = WIDTH; tempCanvas.height = HEIGHT;
+      tempCtx.drawImage(img, 0, 0, WIDTH, HEIGHT);
+      const imageData = tempCtx.getImageData(0, 0, WIDTH, HEIGHT);
+      const data = imageData.data;
+
+      originalImage = { R: createGrid(WIDTH,HEIGHT), G: createGrid(WIDTH,HEIGHT), B: createGrid(WIDTH,HEIGHT) };
+      noisyImage = { R: createGrid(WIDTH,HEIGHT), G: createGrid(WIDTH,HEIGHT), B: createGrid(WIDTH,HEIGHT) };
+
+      let isGrayscale = true;
+      const grayscaleThreshold = 10; 
+      let nonGrayPixels = 0;
+      for (let i = 0; i < data.length; i += 4) {
+          const r = data[i]; const g = data[i + 1]; const b = data[i + 2];
+          if (Math.abs(r - g) > grayscaleThreshold || Math.abs(r - b) > grayscaleThreshold || Math.abs(g - b) > grayscaleThreshold) {
+              nonGrayPixels++;
+              if (nonGrayPixels / (WIDTH * HEIGHT) > 0.01) { isGrayscale = false; break; }
+          }
+      }
+      console.log("Is image grayscale?", isGrayscale);
+
+      for (let y = 0; y < HEIGHT; y++) {
+        for (let x = 0; x < WIDTH; x++) {
+          const idx = (y * WIDTH + x) * 4;
+          ['R', 'G', 'B'].forEach((ch, i) => {
+            const val = data[idx + i];
+            const state = Math.min(Math.floor(val * NUM_STATES / 256), NUM_STATES - 1);
+            originalImage[ch][y][x] = state; 
+          });
+        }
+      }
+      
+      ['R', 'G', 'B'].forEach(ch => {
+        if (isGrayscale) { noisyImage[ch] = addBlackAndWhiteSaltPepper(originalImage[ch]); } 
+        else { noisyImage[ch] = addSaltPepper(originalImage[ch]); }
+      });
+      if (isGrayscale) { noisyImage.G = deepCopyGrid(noisyImage.R); noisyImage.B = deepCopyGrid(noisyImage.R); }
+
+      console.log("Image processed and noise added."); 
+    }
+
+    function addBlackAndWhiteSaltPepper(channelGrid) {
+      let noisy = createGrid(WIDTH, HEIGHT);
+      const blackState = 0; const whiteState = NUM_STATES - 1; 
+      const blackNoiseProbability = (2 / 3) * NOISE_DENSITY;
+      const whiteNoiseProbability = (1 / 3) * NOISE_DENSITY;
+      for (let y = 0; y < HEIGHT; y++) {
+        for (let x = 0; x < WIDTH; x++) {
+          const r = Math.random();
+          if (r < blackNoiseProbability) { noisy[y][x] = blackState; } 
+          else if (r < blackNoiseProbability + whiteNoiseProbability) { noisy[y][x] = whiteState; } 
+          else { noisy[y][x] = channelGrid[y][x]; }
+        }
+      } return noisy;
+    }
+
+    function addSaltPepper(channelGrid) {
+      let noisy = createGrid(WIDTH, HEIGHT);
+      for (let y = 0; y < HEIGHT; y++) {
+        for (let x = 0; x < WIDTH; x++) {
+          if (Math.random() < NOISE_DENSITY) { noisy[y][x] = Math.floor(Math.random() * NUM_STATES); } 
+          else { noisy[y][x] = channelGrid[y][x]; }
+        }
+      } return noisy;
+    }
+
+    function deepCopyGrid(grid) { return grid.map(row => [...row]); }
+
+    function drawOriginalAndNoisy() {
+      console.log("Drawing original and noisy images...");
+      const origData = originalCtx.createImageData(WIDTH, HEIGHT);
+      const noisyData = beforeCtx.createImageData(WIDTH, HEIGHT);
+      for (let y = 0; y < HEIGHT; y++) {
+        for (let x = 0; x < WIDTH; x++) {
+          const idx = (y * WIDTH + x) * 4;
+          ['R', 'G', 'B'].forEach((ch, i) => {
+            origData.data[idx + i] = mapStateToColor(originalImage[ch][y][x]);
+            noisyData.data[idx + i] = mapStateToColor(noisyImage[ch][y][x]);
+          });
+          origData.data[idx + 3] = noisyData.data[idx + 3] = 255;
+        }
+      }
+      originalCtx.putImageData(origData, 0, 0);
+      beforeCtx.putImageData(noisyData, 0, 0);
+      console.log("Finished drawing original and noisy images.");
+    }
+    
+    function drawBeliefImageRGB(ctx, beliefGridR, beliefGridG, beliefGridB) {
+      const imageData = ctx.createImageData(WIDTH, HEIGHT);
+      const data = imageData.data;
+      for (let y = 0; y < HEIGHT; y++) {
+        for (let x = 0; x < WIDTH; x++) {
+          const index = (y * WIDTH + x) * 4;
+          let expR = 0, expG = 0, expB = 0;
+          for (let s = 0; s < NUM_STATES; s++) {
+            expR += s * beliefGridR[y][x][s];
+            expG += s * beliefGridG[y][x][s];
+            expB += s * beliefGridB[y][x][s];
+          }
+          data[index] = mapStateToColor(expR);
+          data[index + 1] = mapStateToColor(expG);
+          data[index + 2] = mapStateToColor(expB);
+          data[index + 3] = 255;
+        }
+      }
+      ctx.putImageData(imageData, 0, 0);
+    }
+
+    // --- Sum-Product Algorithm ---
+    function nodePotential(x_i, y_i) { return Math.exp(ETA * -Math.abs(x_i - y_i)); }
+    function edgePotential(x_i, x_j) { return Math.exp(BETA * -Math.abs(x_i - x_j)); }
+
+    function runSumProductIteration(channel) {
+      const oldUp = deepCopyBeliefGrid(msgUp[channel]);
+      const oldDown = deepCopyBeliefGrid(msgDown[channel]);
+      const oldLeft = deepCopyBeliefGrid(msgLeft[channel]);
+      const oldRight = deepCopyBeliefGrid(msgRight[channel]);
+      for (let y = 0; y < HEIGHT; y++) {
+        for (let x = 0; x < WIDTH; x++) {
+          const noisyVal = noisyImage[channel][y][x];
+          // Message UP
+          if (y > 0) {
+            let newMsg = new Array(NUM_STATES).fill(0);
+            for (let s_i = 0; s_i < NUM_STATES; s_i++) {
+              let prod = 1;
+              if (y < HEIGHT - 1) prod *= oldDown[y + 1][x][s_i];
+              if (x > 0) prod *= oldLeft[y][x - 1][s_i];
+              if (x < WIDTH - 1) prod *= oldRight[y][x + 1][s_i];
+              for (let s_j = 0; s_j < NUM_STATES; s_j++) {
+                newMsg[s_j] += nodePotential(s_i, noisyVal) * edgePotential(s_i, s_j) * prod;
+              }
+            } msgUp[channel][y][x] = normalize(newMsg);
+          }
+          // Message DOWN
+          if (y < HEIGHT - 1) {
+            let newMsg = new Array(NUM_STATES).fill(0);
+            for (let s_i = 0; s_i < NUM_STATES; s_i++) {
+              let prod = 1;
+              if (y > 0) prod *= oldUp[y - 1][x][s_i];
+              if (x > 0) prod *= oldLeft[y][x - 1][s_i];
+              if (x < WIDTH - 1) prod *= oldRight[y][x + 1][s_i];
+              for (let s_j = 0; s_j < NUM_STATES; s_j++) {
+                newMsg[s_j] += nodePotential(s_i, noisyVal) * edgePotential(s_i, s_j) * prod;
+              }
+            } msgDown[channel][y][x] = normalize(newMsg);
+          }
+          // Message LEFT
+          if (x > 0) {
+            let newMsg = new Array(NUM_STATES).fill(0);
+            for (let s_i = 0; s_i < NUM_STATES; s_i++) {
+              let prod = 1;
+              if (y > 0) prod *= oldUp[y - 1][x][s_i];
+              if (y < HEIGHT - 1) prod *= oldDown[y + 1][x][s_i];
+              if (x < WIDTH - 1) prod *= oldRight[y][x + 1][s_i]; 
+              for (let s_j = 0; s_j < NUM_STATES; s_j++) {
+                newMsg[s_j] += nodePotential(s_i, noisyVal) * edgePotential(s_i, s_j) * prod;
+              }
+            } msgLeft[channel][y][x] = normalize(newMsg);
+          }
+          // Message RIGHT
+          if (x < WIDTH - 1) {
+            let newMsg = new Array(NUM_STATES).fill(0);
+            for (let s_i = 0; s_i < NUM_STATES; s_i++) {
+              let prod = 1;
+              if (y > 0) prod *= oldUp[y - 1][x][s_i];
+              if (y < HEIGHT - 1) prod *= oldDown[y + 1][x][s_i];
+              if (x > 0) prod *= oldLeft[y][x - 1][s_i];
+              for (let s_j = 0; s_j < NUM_STATES; s_j++) {
+                newMsg[s_j] += nodePotential(s_i, noisyVal) * edgePotential(s_i, s_j) * prod;
+              }
+            } msgRight[channel][y][x] = normalize(newMsg);
+          }
+        }
+      }
+      // Belief update
+      for (let y = 0; y < HEIGHT; y++) {
+        for (let x = 0; x < WIDTH; x++) {
+          let belief = new Array(NUM_STATES).fill(0);
+          const noisyVal = noisyImage[channel][y][x];
+          for (let s_i = 0; s_i < NUM_STATES; s_i++) {
+            let prod = 1;
+            if (y > 0) prod *= msgUp[channel][y - 1][x][s_i];
+            if (y < HEIGHT - 1) prod *= msgDown[channel][y + 1][x][s_i];
+            if (x > 0) prod *= msgLeft[channel][y][x - 1][s_i];
+            if (x < WIDTH - 1) prod *= msgRight[channel][y][x + 1][s_i];
+            belief[s_i] = nodePotential(s_i, noisyVal) * prod;
+          } beliefs[channel][y][x] = normalize(belief);
+        }
+      }
+    }
+
+    // --- Precomputation & History ---
+    function resetChannelState(channel) {
+      msgUp[channel] = createBeliefGrid(WIDTH, HEIGHT);
+      msgDown[channel] = createBeliefGrid(WIDTH, HEIGHT);
+      msgLeft[channel] = createBeliefGrid(WIDTH, HEIGHT);
+      msgRight[channel] = createBeliefGrid(WIDTH, HEIGHT);
+      beliefs[channel] = createBeliefGrid(WIDTH, HEIGHT);
+    }
+    
+    // --- NEW: Calculate PSNR ---
+    function calculatePSNR(iter) {
+        if (!originalImage.R || !iterationHistory.R || iterationHistory.R.length <= iter) {
+            return "N/A"; // Data not ready
+        }
+
+        let totalMSE = 0;
+        const numPixels = WIDTH * HEIGHT;
+
+        for (const channel of ['R', 'G', 'B']) {
+            let channelMSE = 0;
+            const originalGrid = originalImage[channel];
+            const beliefGrid = iterationHistory[channel][iter];
+
+            for (let y = 0; y < HEIGHT; y++) {
+                for (let x = 0; x < WIDTH; x++) {
+                    const originalState = originalGrid[y][x];
+                    let expectedRestoredState = 0;
+                    for (let s = 0; s < NUM_STATES; s++) {
+                        expectedRestoredState += s * beliefGrid[y][x][s];
+                    }
+                    const error = originalState - expectedRestoredState;
+                    channelMSE += error * error;
+                }
+            }
+            totalMSE += channelMSE / numPixels;
+        }
+
+        const avgMSE = totalMSE / 3.0; // Average MSE across channels
+
+        if (avgMSE < 1e-10) { // Check for near-zero MSE
+            return "Infinity"; // Practically perfect reconstruction
+        }
+
+        const psnr = 10 * Math.log10((MAX_STATE_VALUE * MAX_STATE_VALUE) / avgMSE);
+        return psnr.toFixed(2) + " dB"; // Format to 2 decimal places
+    }
+
+
+    function precomputeIterations() {
+      console.log("Starting precomputation...");
+      iterationHistory = { R: [], G: [], B: [] };
+      ['R', 'G', 'B'].forEach(channel => {
+        resetChannelState(channel);
+        // Iteration 0
+        for (let y = 0; y < HEIGHT; y++) {
+          for (let x = 0; x < WIDTH; x++) {
+            let noisyVal = noisyImage[channel][y][x];
+            let belief = new Array(NUM_STATES).fill(0);
+            for (let s = 0; s < NUM_STATES; s++) belief[s] = nodePotential(s, noisyVal);
+            beliefs[channel][y][x] = normalize(belief);
+          }
+        }
+        iterationHistory[channel].push(deepCopyBeliefGrid(beliefs[channel]));
+      });
+      
+      let i = 1;
+      function computeNext() {
+        if (i <= MAX_ITERATIONS) {
+          console.log(`Computing iteration ${i}...`);
+          ['R', 'G', 'B'].forEach(channel => runSumProductIteration(channel));
+          ['R', 'G', 'B'].forEach(channel => iterationHistory[channel].push(deepCopyBeliefGrid(beliefs[channel])));
+          
+          sliderLabel.textContent = `Calculating iteration: ${i}/${MAX_ITERATIONS}`;
+          i++;
+          setTimeout(computeNext, 0); 
+        } else {
+          console.log("Precomputation finished.");
+          slider.disabled = false;
+          slider.value = 0;
+          sliderLabel.textContent = `Iteration: 0/${MAX_ITERATIONS}`;
+          restoredTitle.textContent = "RESTORED"; 
+          drawBeliefImageRGB(afterCtx, iterationHistory.R[0], iterationHistory.G[0], iterationHistory.B[0]);
+          // Draw plots for iteration 0 after calculation
+          drawPlotOriginal(); 
+          drawPlotRestored(0); 
+          // Calculate and display initial PSNR
+          psnrDisplay.textContent = `PSNR: ${calculatePSNR(0)}`; 
+        }
+      }
+      computeNext();
+    }
+
+    // --- Plot Drawing Function (Original + Noisy) ---
+    function drawPlotOriginal() {
+        if (!plotCtxOriginal) { console.error("Original plot context not initialized."); return; }
+        const plotWidth = plotCanvasOriginal.width;
+        const plotHeight = plotCanvasOriginal.height;
+        const sliceY = Math.floor(HEIGHT / 2); 
+        
+        if (!originalImage.R || !originalImage.R[sliceY] || !noisyImage.R || !noisyImage.R[sliceY]) {
+             console.warn("Original or noisy image data not ready for plotting.");
+             drawPlaceholder(plotCtxOriginal, "Data not ready..."); return;
+        }
+
+        const trueSlice = originalImage.R[sliceY]; 
+        const noisySlice = noisyImage.R[sliceY]; // Get noisy slice
+
+        plotCtxOriginal.fillStyle = '#374151'; // Background
+        plotCtxOriginal.fillRect(0, 0, plotWidth, plotHeight);
+
+        const plotPadding = 30; 
+        const mapX = (x) => (x / (WIDTH - 1)) * (plotWidth - 2 * plotPadding) + plotPadding;
+        const mapY = (state) => (plotHeight - plotPadding) - (state / (NUM_STATES - 1)) * (plotHeight - 2 * plotPadding); 
+
+        // Draw Grid Lines and Labels 
+        plotCtxOriginal.strokeStyle = '#2d3748'; 
+        plotCtxOriginal.lineWidth = 0.5;
+        for (let s = 0; s < NUM_STATES; s += (NUM_STATES - 1) / 4) { 
+            const yCoord = mapY(s);
+            plotCtxOriginal.beginPath(); plotCtxOriginal.moveTo(plotPadding, yCoord); plotCtxOriginal.lineTo(plotWidth - plotPadding, yCoord); plotCtxOriginal.stroke();
+            plotCtxOriginal.fillStyle = '#9ca3af'; plotCtxOriginal.textAlign = 'right'; plotCtxOriginal.fillText(s.toFixed(0), plotPadding - 5, yCoord + 3);
+        }
+        for (let x = 0; x < WIDTH; x += WIDTH / 5) {
+            const xCoord = mapX(x);
+            plotCtxOriginal.beginPath(); plotCtxOriginal.moveTo(xCoord, plotPadding); plotCtxOriginal.lineTo(xCoord, plotHeight - plotPadding); plotCtxOriginal.stroke();
+            plotCtxOriginal.fillStyle = '#9ca3af'; plotCtxOriginal.textAlign = 'center'; plotCtxOriginal.fillText(x.toFixed(0), xCoord, plotHeight - plotPadding + 15);
+        }
+        // Draw Axes Labels
+        plotCtxOriginal.fillStyle = '#9ca3af'; plotCtxOriginal.font = '12px Inter'; plotCtxOriginal.textAlign = 'center';
+        plotCtxOriginal.fillText('Pixel Column (X)', plotWidth / 2, plotHeight - plotPadding / 3 + 10);
+        plotCtxOriginal.save(); plotCtxOriginal.translate(plotPadding / 3, plotHeight / 2); plotCtxOriginal.rotate(-Math.PI / 2);
+        plotCtxOriginal.fillText('Pixel State (0-15)', 0, 0); plotCtxOriginal.restore();
+
+        // Draw Blue Curve (True Function) 
+        plotCtxOriginal.strokeStyle = '#60a5fa'; plotCtxOriginal.lineWidth = 2;
+        plotCtxOriginal.beginPath(); plotCtxOriginal.moveTo(mapX(0), mapY(trueSlice[0]));
+        for (let x = 1; x < WIDTH; x++) { plotCtxOriginal.lineTo(mapX(x), mapY(trueSlice[x])); }
+        plotCtxOriginal.stroke();
+        
+        // Draw Red Dots (Noisy Input)
+        plotCtxOriginal.fillStyle = '#f87171'; 
+        for (let x = 0; x < WIDTH; x++) {
+            plotCtxOriginal.beginPath();
+            plotCtxOriginal.arc(mapX(x), mapY(noisySlice[x]), 2, 0, 2 * Math.PI); 
+            plotCtxOriginal.fill();
+        }
+
+        // Draw Legend for Original Plot
+        const legendXStart = plotPadding + 10;
+        const legendY = plotPadding / 2 + 5;
+        plotCtxOriginal.textAlign = 'left'; plotCtxOriginal.textBaseline = 'middle'; plotCtxOriginal.font = '12px Inter';
+        // True
+        plotCtxOriginal.strokeStyle = '#60a5fa'; plotCtxOriginal.lineWidth = 2;
+        plotCtxOriginal.beginPath(); plotCtxOriginal.moveTo(legendXStart, legendY); plotCtxOriginal.lineTo(legendXStart + 20, legendY); plotCtxOriginal.stroke();
+        plotCtxOriginal.fillStyle = '#f3f4f6';
+        plotCtxOriginal.fillText('True (Original)', legendXStart + 25, legendY);
+        // Noisy
+        plotCtxOriginal.fillStyle = '#f87171'; // Red
+        plotCtxOriginal.beginPath();
+        plotCtxOriginal.arc(legendXStart + 140, legendY, 4, 0, 2 * Math.PI); // Adjusted position for second item
+        plotCtxOriginal.fill();
+        plotCtxOriginal.fillStyle = '#f3f4f6';
+        plotCtxOriginal.fillText('Noisy', legendXStart + 140 + 15, legendY); // Adjusted text position
+    }
+
+    // --- Plot Drawing Function (Restored + Noisy) ---
+    function drawPlotRestored(iter) {
+        if (!plotCtxRestored) { console.error("Restored plot context not initialized."); return; }
+        const plotWidth = plotCanvasRestored.width;
+        const plotHeight = plotCanvasRestored.height;
+        const sliceY = Math.floor(HEIGHT / 2); 
+        
+        // Ensure both noisy and belief data are ready
+        if (!noisyImage.R || !noisyImage.R[sliceY] || !iterationHistory.R || !iterationHistory.R[iter] || !iterationHistory.R[iter][sliceY]) {
+             console.warn("Noisy or Belief data not ready for plotting iteration", iter);
+             drawPlaceholder(plotCtxRestored, `Data not ready for iter ${iter}...`); return;
+        }
+
+        const noisySlice = noisyImage.R[sliceY]; // Get noisy slice
+        const beliefSlice = iterationHistory.R[iter][sliceY]; // Get belief slice
+
+        plotCtxRestored.fillStyle = '#374151'; // Background
+        plotCtxRestored.fillRect(0, 0, plotWidth, plotHeight);
+
+        const plotPadding = 30; 
+        const mapX = (x) => (x / (WIDTH - 1)) * (plotWidth - 2 * plotPadding) + plotPadding;
+        const mapY = (state) => (plotHeight - plotPadding) - (state / (NUM_STATES - 1)) * (plotHeight - 2 * plotPadding); 
+
+        // Draw Grid Lines and Labels 
+        plotCtxRestored.strokeStyle = '#2d3748'; 
+        plotCtxRestored.lineWidth = 0.5;
+        for (let s = 0; s < NUM_STATES; s += (NUM_STATES - 1) / 4) { 
+            const yCoord = mapY(s);
+            plotCtxRestored.beginPath(); plotCtxRestored.moveTo(plotPadding, yCoord); plotCtxRestored.lineTo(plotWidth - plotPadding, yCoord); plotCtxRestored.stroke();
+            plotCtxRestored.fillStyle = '#9ca3af'; plotCtxRestored.textAlign = 'right'; plotCtxRestored.fillText(s.toFixed(0), plotPadding - 5, yCoord + 3);
+        }
+        for (let x = 0; x < WIDTH; x += WIDTH / 5) { 
+            const xCoord = mapX(x);
+            plotCtxRestored.beginPath(); plotCtxRestored.moveTo(xCoord, plotPadding); plotCtxRestored.lineTo(xCoord, plotHeight - plotPadding); plotCtxRestored.stroke();
+            plotCtxRestored.fillStyle = '#9ca3af'; plotCtxRestored.textAlign = 'center'; plotCtxRestored.fillText(x.toFixed(0), xCoord, plotHeight - plotPadding + 15);
+        }
+        // Draw Axes Labels
+        plotCtxRestored.fillStyle = '#9ca3af'; plotCtxRestored.font = '12px Inter'; plotCtxRestored.textAlign = 'center';
+        plotCtxRestored.fillText('Pixel Column (X)', plotWidth / 2, plotHeight - plotPadding / 3 + 10);
+        plotCtxRestored.save(); plotCtxRestored.translate(plotPadding / 3, plotHeight / 2); plotCtxRestored.rotate(-Math.PI / 2);
+        plotCtxRestored.fillText('Pixel State (0-15)', 0, 0); plotCtxRestored.restore();
+
+        // Draw Red Dots (Noisy Input) FIRST, so curve is on top
+        plotCtxRestored.fillStyle = '#f87171'; // Tailwind red-400
+        for (let x = 0; x < WIDTH; x++) {
+            plotCtxRestored.beginPath();
+            plotCtxRestored.arc(mapX(x), mapY(noisySlice[x]), 2, 0, 2 * Math.PI); 
+            plotCtxRestored.fill();
+        }
+
+        // Draw Yellow Curve (Restored Beliefs - Expected Value) 
+        plotCtxRestored.strokeStyle = '#facc15'; plotCtxRestored.lineWidth = 2;
+        plotCtxRestored.beginPath();
+        let firstPointFound = false;
+        for (let x = 0; x < WIDTH; x++) {
+            let expV = 0;
+            if (beliefSlice && beliefSlice[x]) {
+                 for (let s = 0; s < NUM_STATES; s++) { expV += s * beliefSlice[x][s]; }
+                 if (!firstPointFound) { plotCtxRestored.moveTo(mapX(x), mapY(expV)); firstPointFound = true; } 
+                 else { plotCtxRestored.lineTo(mapX(x), mapY(expV)); }
+            }
+        }
+        plotCtxRestored.stroke();
+
+        // Draw Legend for Restored Plot
+        const legendXStart = plotPadding + 10;
+        const legendY = plotPadding / 2 + 5;
+        plotCtxRestored.textAlign = 'left'; plotCtxRestored.textBaseline = 'middle'; plotCtxRestored.font = '12px Inter';
+        // Noisy
+        plotCtxRestored.fillStyle = '#f87171'; // Red
+        plotCtxRestored.beginPath();
+        plotCtxRestored.arc(legendXStart + 10, legendY, 4, 0, 2 * Math.PI); 
+        plotCtxRestored.fill();
+        plotCtxRestored.fillStyle = '#f3f4f6';
+        plotCtxRestored.fillText('Noisy', legendXStart + 20, legendY); 
+        // Restored
+        plotCtxRestored.strokeStyle = '#facc15'; plotCtxRestored.lineWidth = 2;
+        plotCtxRestored.beginPath(); 
+        plotCtxRestored.moveTo(legendXStart + 80, legendY); // Position second item
+        plotCtxRestored.lineTo(legendXStart + 80 + 20, legendY); 
+        plotCtxRestored.stroke();
+        plotCtxRestored.fillStyle = '#f3f4f6';
+        plotCtxRestored.fillText('Restored (Belief)', legendXStart + 80 + 25, legendY); // Position text
+    }
+
+
+    // --- Event Listeners ---
+    function handleSliderChange(e) {
+      const iter = parseInt(e.target.value, 10);
+      sliderLabel.textContent = `Iteration: ${iter}/${MAX_ITERATIONS}`;
+      drawBeliefImageRGB(afterCtx, iterationHistory.R[iter], iterationHistory.G[iter], iterationHistory.B[iter]);
+      // Update restored plot and PSNR
+      drawPlotRestored(iter); 
+      psnrDisplay.textContent = `PSNR: ${calculatePSNR(iter)}`;
+    }
+
+    function initializeApp() {
+      console.log("Initializing app...");
+      drawPlaceholder(originalCtx, "Upload your image");
+      drawPlaceholder(beforeCtx, "Noisy image will appear here");
+      drawPlaceholder(afterCtx, "Restored image will appear here");
+      drawPlaceholder(plotCtxOriginal, "Plot will appear after upload"); 
+      drawPlaceholder(plotCtxRestored, "Plot will appear after calculation"); 
+      psnrDisplay.textContent = "PSNR: N/A"; // Initial PSNR text
+      
+      slider.addEventListener('input', handleSliderChange);
+
+      imageUpload.addEventListener('change', (event) => { 
+        console.log("File input changed.");
+        const file = event.target.files[0];
+        if (!file) { console.log("No file selected."); return; }
+        console.log(`File selected: ${file.name}`);
+        fileNameDisplay.textContent = file.name; 
+        slider.disabled = true;
+        psnrDisplay.textContent = "PSNR: Calculating..."; // Update PSNR text
+
+        const reader = new FileReader();
+        reader.onload = function(e) {
+          console.log("FileReader loaded.");
+          const img = new Image();
+          img.onload = function() {
+            console.log("Image loaded into Image object.");
+            processUploadedImage(img);
+            drawOriginalAndNoisy();
+            drawPlotOriginal(); 
+            drawPlaceholder(afterCtx, "Calculating...");
+            drawPlaceholder(plotCtxRestored, "Calculating convergence plot..."); 
+            sliderLabel.textContent = `Calculating iterations...`;
+            setTimeout(precomputeIterations, 50); 
+          };
+          img.onerror = function() {
+              console.error("Error loading image into Image object.");
+              sliderLabel.textContent = "Error loading image.";
+              psnrDisplay.textContent = "PSNR: Error";
+          };
+          img.src = e.target.result;
+          console.log("Setting Image src...");
+        };
+        reader.onerror = function() {
+            console.error("Error reading file with FileReader.");
+            sliderLabel.textContent = "Error reading file.";
+            psnrDisplay.textContent = "PSNR: Error";
+        };
+        reader.readAsDataURL(file);
+        console.log("FileReader started reading file...");
+      });
+      console.log("Event listeners initialized.");
+    }
+
+    // --- Start App ---
+    initializeApp();
+    
+    // === END OF SCRIPT ===
+</script>
+</body>
+</html>
+
